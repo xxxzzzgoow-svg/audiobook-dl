@@ -9,7 +9,7 @@ from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, APIC, CHAP, TIT2, CTOC, CTOCFlags, WCOM, ID3NoHeaderError
 from requests import utils
 
-from typing import Sequence
+from typing import List, Sequence
 
 EasyID3.RegisterTextKey("comment", "COMM")
 EasyID3.RegisterTextKey("year", "TYER")
@@ -104,6 +104,36 @@ def add_id3_chapter(audio: ID3, start: int, end: int, title: str, index: int):
     ))
 
 
+# ID3 stores the CTOC child count in one byte, so 256 children crash on save (#19).
+_MAX_CTOC_CHILDREN = 255
+
+
+def _ctoc_frames(element_ids: Sequence[str], element_id: str, top_level: bool) -> List[CTOC]:
+    """Build CTOC frames with at most 255 children each.
+
+    Longer books use nested tables: one top-level CTOC points at child
+    CTOCs, and those point at the chapter frames.
+    """
+    flags = CTOCFlags.ORDERED
+    if top_level:
+        flags |= CTOCFlags.TOP_LEVEL
+    if len(element_ids) <= _MAX_CTOC_CHILDREN:
+        return [CTOC(
+            element_id=element_id,
+            flags=flags,
+            child_element_ids=list(element_ids),
+        )]
+    frames: List[CTOC] = []
+    child_ids: List[str] = []
+    for index, start in enumerate(range(0, len(element_ids), _MAX_CTOC_CHILDREN), start=1):
+        group_id = f"{element_id}-{index}"
+        chunk = list(element_ids[start:start + _MAX_CTOC_CHILDREN])
+        frames.extend(_ctoc_frames(chunk, group_id, top_level=False))
+        child_ids.append(group_id)
+    frames.extend(_ctoc_frames(child_ids, element_id, top_level=top_level))
+    return frames
+
+
 def add_id3_chapters(filepath: str, chapters: Sequence[Chapter]):
     """Adds chapters to the given audio file"""
     audio = ID3(filepath)
@@ -117,4 +147,7 @@ def add_id3_chapters(filepath: str, chapters: Sequence[Chapter]):
         )
     length = MutagenFile(filepath).info.length*1000
     add_id3_chapter(audio, chapters[-1].start, length, chapters[-1].title, len(chapters))
+    element_ids = [f"chp{index}" for index in range(1, len(chapters) + 1)]
+    for frame in _ctoc_frames(element_ids, "toc", True):
+        audio.add(frame)
     audio.save()
