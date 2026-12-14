@@ -5,7 +5,7 @@ from audiobookdl import logging, Chapter, AudiobookMetadata, Cover
 
 from mutagen import File as MutagenFile
 from mutagen.easyid3 import EasyID3, EasyID3KeyError
-from mutagen.mp3 import MP3
+from mutagen.mp3 import HeaderNotFoundError, MP3
 from mutagen.id3 import ID3, APIC, CHAP, TIT2, CTOC, CTOCFlags, WCOM, ID3NoHeaderError
 from requests import utils
 
@@ -64,7 +64,11 @@ def is_id3_file(filepath: str) -> bool:
 
 def add_id3_metadata(filepath: str, metadata: AudiobookMetadata):
     """Add ID3 metadata tags to the given audio file"""
-    audio = MP3(filepath, ID3=EasyID3)
+    try:
+        audio = MP3(filepath, ID3=EasyID3)
+    except HeaderNotFoundError:
+        logging.debug(f"Skipping ID3 metadata; no MPEG frame in {filepath}")
+        return
     # Adding tags
     for key, value in metadata.all_properties(allow_duplicate_keys=None):
         if key == "release_date":
@@ -89,9 +93,10 @@ def embed_id3_cover(filepath: str, cover: Cover):
     try:
         audio = ID3(filepath)
     except ID3NoHeaderError:
-        return
+        # A plain MP3 has no tag yet. Create one so the cover is not dropped (#60).
+        audio = ID3()
     audio.add(APIC(type=0, data=cover.image, mime=mimetype))
-    audio.save()
+    audio.save(filepath)
 
 
 def add_id3_chapter(audio: ID3, start: int, end: int, title: str, index: int):
